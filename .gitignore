@@ -1,0 +1,32 @@
+# Sniferry binaries and local configuration
+/sniferry
+/sniferry.exe
+/config.yaml
+/config.local.yaml
+
+# Go dependencies and caches
+/vendor/
+/.gomodcache/
+/go/pkg/mod/
+/pkg/mod/
+/.cache/go-build/
+/.go-build/
+/.gocache/
+/go-build/
+
+# Test binaries, coverage and profiles
+*.test
+*.test.exe
+/coverage.out
+/coverage.html
+*.prof
+
+# Editor backups, temporary files and autosaves
+*~
+*.bak
+*.backup
+*.orig
+*.tmp
+*.sw[a-p]
+.#*
+\#*\#

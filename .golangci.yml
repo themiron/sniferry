@@ -1,0 +1,12 @@
+version: "2"
+
+linters:
+  enable:
+    - testifylint
+  settings:
+    errcheck:
+      # Closing a network connection during teardown is best effort.
+      exclude-functions:
+        - (net.Conn).Close
+        - (net.Listener).Close
+        - (*net/http.Server).Close

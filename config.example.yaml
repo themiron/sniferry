@@ -1,0 +1,130 @@
+# Validate with ./sniferry --config config.example.yaml --check. Reload with SIGHUP.
+# Before starting, create /run/sniferry writable by Sniferry and restrict access
+# to the trusted frontend. For TCP only, omit the two Unix entries at the end.
+# For a single TLS listener forwarding to the SNI host, see the README.
+max_connections: 2048
+
+tables:
+  web_hosts:
+    - match: canary.example.net       # First match wins, before *.example.net.
+      backend: "192.0.2.12:*"
+    # Replace these documentation IPs with origins serving HTTP and HTTPS.
+    # A * in the port uses the original destination port.
+    - match: example.com
+      backend: "192.0.2.10:*"
+    - match: "*.example.net"          # Matches subdomains, including nested ones.
+      backend: "192.0.2.11:*"
+    # Unicode hostnames are converted to Punycode automatically.
+    - match: "*.bücher.example"
+      backend: "bücher.example:*"
+    - match: "*.cdn.example"
+      backend: "*:*"                  # Requested host, original destination port.
+    # Single quotes preserve backslashes. Regexes match the whole hostname.
+    - match: '~edge[0-9]+\.cdn2\.example'
+      backend: "[2001:db8::21]:*"
+
+listeners:
+  # Direct TLS. Inline routes win over table entries, then allowed_hosts
+  # forwards any remaining matches to the requested name and original port.
+  - listen: "127.0.0.1:8443"
+    protocol: tls
+    prefer_address_family: auto  # Prefer original destination family. Also ipv4, ipv6 or any.
+    routes:
+      - match: example.org
+        backend: "*:443"              # Remap 8443 to 443 for this host only.
+    allowed_hosts: ["*"]              # Forward names left unmatched by routes and table.
+    # For select sites only, use allowed_hosts: [example.org, "*.example.org"].
+
+    table: web_hosts
+    access_log: true
+    hello_timeout: 10s
+    max_hello_bytes: 65536            # Maximum buffered TLS record bytes for SNI parsing.
+    max_connections: 512              # Per socket. The root limit spans all sockets.
+    client_limits:
+      max_connections: 32             # Concurrent connections per client group.
+      connections_per_second: 30      # New connections, with a one-second burst.
+      ipv4_prefix_length: 32  # One quota per IPv4 address.
+      ipv6_prefix_length: 64  # One quota per IPv6 /64. Use 128 per address.
+    idle_timeout: 2m
+
+    client_acl: &local_clients
+      allow: ["127.0.0.0/8", "::1/128"]
+    backend_acl: &origin_policy
+      # Checked on resolved origin IPs. Deny takes precedence over allow.
+      # allow: ["192.0.2.0/24", "2001:db8::/32"]
+      deny:
+        - "127.0.0.0/8"
+        - "10.0.0.0/8"
+        - "172.16.0.0/12"
+        - "192.168.0.0/16"
+        - "169.254.0.0/16"
+        - "::1/128"
+        - "fc00::/7"
+        - "fe80::/10"
+
+    # Linux TCP sockets only. Rebind the socket after changing either option.
+    # reuse_port: true
+    # tcp_fast_open: true
+
+  # HTTP/1.x and cleartext HTTP/2. Use protocol: http2 for h2c only.
+  - listen: "127.0.0.1:8080"
+    protocol: http
+    access_log: true
+    routes:
+      - match: example.org
+        backend: "*:80"
+    table: web_hosts
+    allowed_hosts: ["*"]
+    client_acl: *local_clients
+    backend_acl: *origin_policy
+
+  # A local TCP frontend sends PROXY v1 or v2, then TLS or cleartext HTTP.
+  # The first payload byte selects the parser. Only the listed routes are served.
+  # To bind multiple addresses, use listen: ["127.0.0.1:9443", "[::1]:9443"].
+  - listen: "127.0.0.1:9443"
+    protocol: proxy, tls, http
+    proxy_trusted_sources: [localhost, "127.0.0.0/8"]
+    access_log: true
+    send_proxy: 2                     # These origins must understand PROXY v2.
+    routes:
+      - match: app.example.net
+        backend: origin.example.net   # Omitted port inherits the PROXY destination port.
+      - match: legacy.example.net
+        backend: "192.0.2.20:9000"
+        send_proxy: 1                 # This origin accepts v1.
+      - match: local.example.net
+        backend: "unix:/run/origin/web.sock"
+        send_proxy: 0                 # This origin expects no PROXY header.
+
+    # Other listeners use the system resolver. This one uses DNS-over-TLS.
+    # For one server, replace servers with address and tls_server_name directly
+    # under resolver. For plain DNS use address: "9.9.9.9:53" without a TLS name.
+    resolver:
+      servers:
+        - address: "9.9.9.9:853"
+          tls_server_name: dns.quad9.net
+        - address: "149.112.112.112:853"
+          tls_server_name: dns.quad9.net
+      # ca_file: "/etc/sniferry/resolver-ca.pem"   # Optional private trust bundle.
+      cache_ttl: 10s
+      max_queries: 128
+      max_queries_per_ip: 8
+
+  # One Unix stream socket, two policies. Both require a PROXY v1/v2 header.
+  # The default proxy_trusted_sources is localhost, including Unix peers. Restrict access with filesystem permissions.
+  # The original destination port selects the parser. Other ports are rejected.
+  - listen: "unix:/run/sniferry/proxy.sock"
+    protocol: [proxy, http]
+    unix_mode: "0660"                 # Default. Shared listeners must agree.
+    proxy_trusted_sources: localhost
+    allowed_hosts: ["*:80"]           # Forward HTTP Host to port 80.
+    backend_acl: *origin_policy
+    access_log: true
+
+  - listen: "unix:/run/sniferry/proxy.sock"
+    protocol: [proxy, tls]
+    unix_mode: "0660"                 # Default. Shared listeners must agree.
+    proxy_trusted_sources: localhost
+    allowed_hosts: ["*:443"]          # Forward TLS SNI to port 443.
+    backend_acl: *origin_policy
+    access_log: true
