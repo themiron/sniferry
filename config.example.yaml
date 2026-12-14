@@ -113,7 +113,7 @@ listeners:
   # One Unix stream socket, two policies. Both require a PROXY v1/v2 header.
   # The default proxy_trusted_sources is localhost, including Unix peers. Restrict access with filesystem permissions.
   # The original destination port selects the parser. Other ports are rejected.
-  - listen: "unix:/run/sniferry/proxy.sock"
+  - listen: "unix:/run/sniferry/sniferry.sock"
     protocol: [proxy, http]
     unix_mode: "0660"                 # Default. Shared listeners must agree.
     proxy_trusted_sources: localhost
@@ -121,7 +121,7 @@ listeners:
     backend_acl: *origin_policy
     access_log: true
 
-  - listen: "unix:/run/sniferry/proxy.sock"
+  - listen: "unix:/run/sniferry/sniferry.sock"
     protocol: [proxy, tls]
     unix_mode: "0660"                 # Default. Shared listeners must agree.
     proxy_trusted_sources: localhost

@@ -1,10 +1,12 @@
 [Unit]
-Description=SNI Ferry hostname routing proxy
+Description=Sniferry hostname routing proxy
 After=network.target
 
 [Service]
 ExecStart=/usr/local/bin/sniferry --config /etc/sniferry.yaml
 ExecReload=/bin/kill -HUP $MAINPID
+User=sniferry
+Group=sniferry
 DynamicUser=yes
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE

@@ -1,10 +1,10 @@
-# SNI Ferry
+# Sniferry
 
 A Go proxy that forwards TLS by visible ClientHello SNI, HTTP/1.x by Host, and cleartext HTTP/2 by stream authority. The client negotiates TLS directly with the origin. With Encrypted ClientHello, only the outer name is visible to the proxy.
 
 ## Run
 
-Build with Go 1.25 or later. The full example uses loopback TCP port 8080 for HTTP and h2c, 8443 for TLS and 9443 for a PROXY-aware frontend. It also accepts PROXY headers on `/run/sniferry/proxy.sock`. Before starting, create `/run/sniferry` with write access for Sniferry and restrict access to the trusted frontend. For TCP only, remove the last two listener entries.
+Build with Go 1.25 or later. The full example uses loopback TCP port 8080 for HTTP and h2c, 8443 for TLS and 9443 for a PROXY-aware frontend. It also accepts PROXY headers on `/run/sniferry/sniferry.sock`. Before starting, create `/run/sniferry` with write access for Sniferry and restrict access to the trusted frontend. For TCP only, remove the last two listener entries.
 
 ```sh
 make
@@ -83,7 +83,7 @@ Write internationalized hostnames directly in YAML, for example `allowed_hosts: 
 
 Add a port to a host pattern to match the original destination. For example, `"*.example.org:443"` permits subdomains on port 443, and `"*:80"` permits any valid host on port 80. The port comes from the PROXY header or the direct IP listener. An entry without a port applies to every port. Use unqualified patterns on direct Unix sockets.
 
-A numeric port in `backend` overrides the original destination port. Otherwise SNI Ferry preserves the PROXY destination port or the direct TCP listener port. HTTP Host and HTTP/2 authority supply the hostname only.
+A numeric port in `backend` overrides the original destination port. Otherwise Sniferry preserves the PROXY destination port or the direct TCP listener port. HTTP Host and HTTP/2 authority supply the hostname only.
 
 In a route, `backend: "192.0.2.10"` (equivalently `"192.0.2.10:*"`) pins the origin IP and preserves the original port. `backend: "*:443"` takes the hostname from the client and fixes the port at 443.
 
@@ -145,16 +145,16 @@ The client ACL checks the full address before grouping. Listeners sharing a sock
 
 ### Receiving PROXY headers
 
-The shared Unix socket in [config.example.yaml](config.example.yaml) lets a local frontend pass the original client address and destination port to SNI Ferry.
+The shared Unix socket in [config.example.yaml](config.example.yaml) lets a local frontend pass the original client address and destination port to Sniferry.
 
 ```yaml
 listeners:
-  - listen: "unix:/run/sniferry/proxy.sock"
+  - listen: "unix:/run/sniferry/sniferry.sock"
     protocol: [proxy, http]
     unix_mode: "0660"
     allowed_hosts: ["*:80"]
 
-  - listen: "unix:/run/sniferry/proxy.sock"
+  - listen: "unix:/run/sniferry/sniferry.sock"
     protocol: [proxy, tls]
     unix_mode: "0660"
     allowed_hosts: ["*:443"]
@@ -211,7 +211,17 @@ A single resolver can use `address` and optional `tls_server_name` directly unde
 
 Send `SIGHUP` to the running process after editing the YAML. New sockets are bound and validated before the new configuration is published. A failed reload keeps the previous configuration serving. Established streams keep their admission policy. Removing a TCP listener allows its streams to drain.
 
-The [Linux service](packaging/systemd/sniferry.service) runs `/usr/local/bin/sniferry` as a dynamic user and binds the listeners in `/etc/sniferry.yaml` directly. Use `listen: ":443"` for TLS on all interfaces. The unit grants only `CAP_NET_BIND_SERVICE` for privileged ports and creates `/run/sniferry` for Unix sockets. For a separate frontend, set `Group=` in the service to a group shared with the frontend. The frontend needs directory traversal and socket write access. Keep the parent directory writable only by Sniferry. The unit sets `UMask=0077` so sockets start private until Sniferry applies `unix_mode`. When running manually, use `umask 0077` before starting Sniferry.
+The [Linux service](packaging/systemd/sniferry.service) runs `/usr/local/bin/sniferry` as `sniferry:sniferry` and reads `/etc/sniferry.yaml`. Make sure the service account can read the configuration. Systemd 232 and later allocate the account dynamically unless it already exists.
+
+On older systems without `DynamicUser=`, create the system user and group once before starting the service if they do not already exist.
+
+```sh
+sudo useradd --system --user-group --no-create-home --shell "$(command -v nologin)" sniferry
+```
+
+The explicit `User=` and `Group=` settings make startup fail if the account is unavailable. Systemd 229 and later can grant `CAP_NET_BIND_SERVICE` through `AmbientCapabilities=` for privileged ports such as 80 and 443. On earlier versions, use high ports or a Unix socket behind a frontend such as Nginx.
+
+The unit creates `/run/sniferry` for Unix sockets. For a separate frontend, set `Group=` in the service to a group shared with the frontend. The frontend needs directory traversal and socket write access. Keep the parent directory writable only by Sniferry. The unit sets `UMask=0077` so sockets start private until Sniferry applies `unix_mode`. When running manually, use `umask 0077` before starting Sniferry.
 
 ## Development
 
