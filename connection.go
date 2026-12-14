@@ -89,78 +89,15 @@ func (cfg listenerConfig) preferredNetwork(dst net.Addr) string {
 	return ""
 }
 
-func (cfg listenerConfig) dialOrigin(
+func (cfg *listenerConfig) dialOrigin(
 	ctx context.Context,
 	network string,
 	dest destination,
 	src, dst net.Addr,
 ) (net.Conn, error) {
-	target := dest.address
-	dial := cfg.dial
-	if path, unix := strings.CutPrefix(target, "unix:"); unix {
-		network, target = "unix", path
-		if cfg.guard != nil {
-			if err := cfg.guard(network, target); err != nil {
-				return nil, err
-			}
-		}
-		dial = (&net.Dialer{}).DialContext
-	} else if dial == nil {
-		dial = cfg.newDialer().DialContext
-	}
 	dialCtx, cancel := context.WithTimeout(ctx, initialTimeout)
 	defer cancel()
-	var conn net.Conn
-	var err error
-	host, port, _ := net.SplitHostPort(target)
-	hostname := network == "tcp" && net.ParseIP(host) == nil
-	preferred := cfg.preferredNetwork(dst)
-	if cfg.lookups != nil && hostname {
-		ip := addressIP(src)
-		ips, lookupErr := cfg.lookup(dialCtx, host, ip)
-		if lookupErr != nil {
-			return nil, lookupErr
-		}
-		if preferred != "" && len(ips) > 1 {
-			// Cache entries are shared by clients of both families.
-			ips = slices.Clone(ips)
-			slices.SortStableFunc(ips, func(a, b netip.Addr) int {
-				if a.Is4() == b.Is4() {
-					return 0
-				}
-				if a.Is4() == (preferred == "tcp4") {
-					return -1
-				}
-				return 1
-			})
-		}
-		for i := range ips {
-			attempt, finish := dialAttempt(dialCtx, len(ips)-i)
-			conn, err = dial(attempt, network, net.JoinHostPort(ips[i].String(), port))
-			finish()
-			if err == nil || dialCtx.Err() != nil {
-				break
-			}
-		}
-	} else {
-		if cfg.Resolver != nil && network != "unix" {
-			target = absoluteDNS(target)
-		}
-		if hostname && preferred != "" {
-			attempt, finish := dialAttempt(dialCtx, 2)
-			conn, err = dial(attempt, preferred, target)
-			finish()
-			if err != nil && dialCtx.Err() == nil {
-				fallback := "tcp6"
-				if preferred == "tcp6" {
-					fallback = "tcp4"
-				}
-				conn, err = dial(dialCtx, fallback, target)
-			}
-		} else {
-			conn, err = dial(dialCtx, network, target)
-		}
-	}
+	conn, err := cfg.connectBackend(dialCtx, network, dest, src, dst)
 	if err != nil {
 		return nil, err
 	}
@@ -180,6 +117,97 @@ func (cfg listenerConfig) dialOrigin(
 		}
 	}
 	return conn, nil
+}
+
+func (cfg *listenerConfig) connectBackend(
+	ctx context.Context,
+	network string,
+	dest destination,
+	src, dst net.Addr,
+) (net.Conn, error) {
+	target := dest.address
+	if path, unix := strings.CutPrefix(target, "unix:"); unix {
+		if cfg.guard != nil {
+			if err := cfg.guard("unix", path); err != nil {
+				return nil, err
+			}
+		}
+		return (&net.Dialer{}).DialContext(ctx, "unix", path)
+	}
+
+	host, port, _ := net.SplitHostPort(target)
+	hostname := network == "tcp" && net.ParseIP(host) == nil
+	preferred := cfg.preferredNetwork(dst)
+	var dial dialFunc
+	if t := dest.tunnel; t != nil {
+		forward := cfg.tcpDialer(cfg.guard)
+		if t.remoteDNS(host) {
+			return t.dial(ctx, forward, target)
+		}
+		dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			if err := cfg.checkBackend(network, address); err != nil {
+				return nil, err
+			}
+			return t.dial(ctx, forward, address)
+		}
+	} else {
+		dial = cfg.tcpDialer(cfg.checkBackend)
+	}
+	if !hostname {
+		return dial(ctx, network, target)
+	}
+	if cfg.lookups != nil || dest.tunnel != nil {
+		ips, err := cfg.lookup(ctx, host, addressIP(src))
+		if err != nil {
+			return nil, err
+		}
+		return dialResolved(ctx, dial, ips, port, preferred)
+	}
+	if cfg.Resolver != nil {
+		target = absoluteDNS(target)
+	}
+	if preferred == "" {
+		return dial(ctx, network, target)
+	}
+	attempt, finish := dialAttempt(ctx, 2)
+	conn, err := dial(attempt, preferred, target)
+	finish()
+	if err == nil || ctx.Err() != nil {
+		return conn, err
+	}
+	fallback := "tcp6"
+	if preferred == "tcp6" {
+		fallback = "tcp4"
+	}
+	return dial(ctx, fallback, target)
+}
+
+func dialResolved(ctx context.Context, dial dialFunc, ips []netip.Addr, port, preferred string) (net.Conn, error) {
+	if preferred != "" && len(ips) > 1 {
+		// Cache entries are shared by clients of both families.
+		ips = slices.Clone(ips)
+		slices.SortStableFunc(ips, func(a, b netip.Addr) int {
+			if a.Is4() == b.Is4() {
+				return 0
+			}
+			if a.Is4() == (preferred == "tcp4") {
+				return -1
+			}
+			return 1
+		})
+	}
+	var lastErr error
+	for i, ip := range ips {
+		address := net.JoinHostPort(ip.String(), port)
+		attempt, finish := dialAttempt(ctx, len(ips)-i)
+		conn, err := dial(attempt, "tcp", address)
+		finish()
+		if err == nil || ctx.Err() != nil {
+			return conn, err
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }
 
 func closeWrite(c net.Conn) error {

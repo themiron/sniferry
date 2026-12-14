@@ -63,7 +63,7 @@ func TestBackendACL(t *testing.T) {
 			allowed:  false,
 		},
 	} {
-		err := acl.control("tcp", tc.endpoint, nil)
+		err := acl.check(tc.endpoint)
 		if tc.allowed {
 			require.NoError(t, err, "%v", tc)
 		} else {
@@ -87,13 +87,14 @@ func TestBackendDialTCP(t *testing.T) {
 	_, port, err := net.SplitHostPort(ln.Addr().String())
 	require.NoError(t, err)
 	addr := net.JoinHostPort("127.0.0.1", port)
-	conn, err := cfg.newDialer().DialContext(t.Context(), "tcp4", addr)
+	dest := destination{address: addr}
+	conn, err := cfg.dialOrigin(t.Context(), "tcp", dest, nil, nil)
 	if conn != nil {
 		conn.Close()
 	}
 	require.Error(t, err)
 	cfg.BackendACL = nil
-	conn, err = cfg.newDialer().DialContext(t.Context(), "tcp4", addr)
+	conn, err = cfg.dialOrigin(t.Context(), "tcp", dest, nil, nil)
 	require.NoError(t, err)
 	conn.Close()
 }

@@ -313,6 +313,9 @@ func (l *listenerConfig) validate() error {
 	if r != nil && (r.CacheTTL > 0 || r.MaxQueries > 0 || r.MaxPerIP > 0) {
 		l.lookups = new(lookupState)
 	}
+	if err := l.validateRoutes(); err != nil {
+		return err
+	}
 	return l.validateHosts(port)
 }
 
@@ -332,7 +335,7 @@ func (l *listenerConfig) validateHosts(listenerPort string) error {
 		groups[n] = append(groups[n], host)
 	}
 	if len(groups) == 0 || len(groups) == 1 && groups[0] != nil {
-		return l.validateRoutes()
+		return l.indexAllowedHosts()
 	}
 	if len(l.ProxyTrustedSources) == 0 {
 		if strings.HasPrefix(l.Listen, "unix:") {
@@ -343,7 +346,7 @@ func (l *listenerConfig) validateHosts(listenerPort string) error {
 		if len(l.AllowedHosts) == 0 {
 			return fmt.Errorf("no allowed_hosts match listener port %d", local)
 		}
-		return l.validateRoutes()
+		return l.indexAllowedHosts()
 	}
 	policies := make(map[int]listenerConfig)
 	for port, hosts := range groups {
@@ -352,7 +355,7 @@ func (l *listenerConfig) validateHosts(listenerPort string) error {
 		if port != 0 {
 			policy.AllowedHosts = append(hosts, groups[0]...)
 		}
-		if err := policy.validateRoutes(); err != nil {
+		if err := policy.indexAllowedHosts(); err != nil {
 			return err
 		}
 		policies[port] = policy
@@ -361,21 +364,7 @@ func (l *listenerConfig) validateHosts(listenerPort string) error {
 	return nil
 }
 
-func (l *listenerConfig) validateRoutes() error {
-	for i := range l.Routes {
-		r := &l.Routes[i]
-		if err := r.compile(); err != nil {
-			return err
-		}
-		if r.SendProxy != nil && (*r.SendProxy < 0 || *r.SendProxy > 2) {
-			return fmt.Errorf("invalid send_proxy on route %q", r.Match)
-		}
-		backend, ok := canonicalTarget(r.Backend)
-		if !ok {
-			return fmt.Errorf("invalid backend %q for route %q", r.Backend, r.Match)
-		}
-		r.Backend = backend
-	}
+func (l *listenerConfig) indexAllowedHosts() error {
 	l.domains = make(map[string]bool, len(l.AllowedHosts))
 	for _, pattern := range l.AllowedHosts {
 		if pattern == "*" {

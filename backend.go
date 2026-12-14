@@ -26,10 +26,7 @@ func (acl *backendACL) validate() error {
 	return nil
 }
 
-// net.Dialer invokes Control for each resolved IP endpoint, before connect.
-// Checking that endpoint keeps DNS selection, retries and dual-stack racing
-// within one dial operation.
-func (acl *backendACL) control(_, address string, _ syscall.RawConn) error {
+func (acl *backendACL) check(address string) error {
 	endpoint, err := netip.ParseAddrPort(address)
 	if err != nil {
 		return err
@@ -50,23 +47,34 @@ func containsIP(networks []netip.Prefix, ip netip.Addr) bool {
 	return false
 }
 
-func (cfg listenerConfig) newDialer() *net.Dialer {
-	dialer := &net.Dialer{
+// Control sees each resolved address before net.Dialer attempts a connection.
+// Direct dials enforce the backend ACL. Proxy dials only check for loops.
+func (cfg *listenerConfig) tcpDialer(check func(string, string) error) dialFunc {
+	if cfg.dial != nil {
+		return cfg.dial
+	}
+	d := &net.Dialer{
 		Timeout:  initialTimeout,
 		Resolver: cfg.dns,
 	}
-	dialer.Control = func(n, a string, c syscall.RawConn) error {
-		if cfg.BackendACL != nil {
-			if err := cfg.BackendACL.control(n, a, c); err != nil {
-				return err
-			}
+	if check != nil {
+		d.Control = func(network, address string, _ syscall.RawConn) error {
+			return check(network, address)
 		}
-		if cfg.guard != nil {
-			return cfg.guard(n, a)
-		}
-		return nil
 	}
-	return dialer
+	return d.DialContext
+}
+
+func (cfg *listenerConfig) checkBackend(network, address string) error {
+	if cfg.BackendACL != nil {
+		if err := cfg.BackendACL.check(address); err != nil {
+			return err
+		}
+	}
+	if cfg.guard != nil {
+		return cfg.guard(network, address)
+	}
+	return nil
 }
 
 func (acl *backendACL) permits(ip netip.Addr) bool {

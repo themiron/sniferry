@@ -24,7 +24,25 @@ type lookupState struct {
 }
 
 func (cfg *listenerConfig) lookup(ctx context.Context, host string, peer netip.Addr) ([]netip.Addr, error) {
+	name := strings.TrimSuffix(host, ".") + "."
+	resolve := func() ([]netip.Addr, error) {
+		ips, err := cfg.dns.LookupNetIP(ctx, "ip", name)
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("no addresses for %s", host)
+		}
+		for i := range ips {
+			ips[i] = ips[i].Unmap()
+		}
+		return ips, nil
+	}
+
 	s, r := cfg.lookups, cfg.Resolver
+	if s == nil {
+		return resolve()
+	}
 	s.mu.Lock()
 	if s.cache != nil {
 		if hit, ok := s.cache.Get(host); ok && time.Now().Before(hit.until) {
@@ -42,7 +60,9 @@ func (cfg *listenerConfig) lookup(ctx context.Context, host string, peer netip.A
 	}
 	s.perPeer[peer]++
 	s.mu.Unlock()
-	ips, err := cfg.dns.LookupNetIP(ctx, "ip", strings.TrimSuffix(host, ".")+".")
+
+	ips, err := resolve()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.active--
@@ -52,12 +72,6 @@ func (cfg *listenerConfig) lookup(ctx context.Context, host string, peer netip.A
 	}
 	if err != nil {
 		return nil, err
-	}
-	for i := range ips {
-		ips[i] = ips[i].Unmap()
-	}
-	if len(ips) == 0 {
-		return nil, fmt.Errorf("no addresses for %s", host)
 	}
 	if r.CacheTTL > 0 {
 		if s.cache == nil {

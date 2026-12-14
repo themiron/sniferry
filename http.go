@@ -127,10 +127,13 @@ func serveHTTPConn(ctx context.Context, c net.Conn, cfg listenerConfig) error {
 			}
 			r = r.WithContext(httptrace.WithClientTrace(r.Context(), trace))
 		}
-		// Isolate pooled connections by backend (including Unix sockets) and
-		// the PROXY header mode required when opening the connection.
+		// Pool only connections with the same backend, tunnel and PROXY mode.
 		r = r.WithContext(context.WithValue(r.Context(), httpDestinationKey{}, dest))
-		sum := sha256.Sum256([]byte(dest.address))
+		key := dest.address
+		if dest.tunnel != nil {
+			key += "\x00" + dest.tunnel.String()
+		}
+		sum := sha256.Sum256([]byte(key))
 		addr := fmt.Sprintf("%x.%x.v%d.invalid:80", sum[:16], sum[16:], dest.proxyVersion)
 		tr := h1
 		if r.ProtoMajor == 2 {

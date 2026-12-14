@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -13,7 +14,45 @@ type hostRoute struct {
 	SendProxy *int `mapstructure:"send_proxy"`
 	Match     string
 	Backend   string
+	Tunnel    string
+	tunnel    *routeTunnel
 	pattern   *regexp.Regexp
+}
+
+func (l *listenerConfig) validateRoutes() error {
+	// Each listener owns its tunnel sessions. Its port policies share them.
+	l.Routes = slices.Clone(l.Routes)
+	for i := range l.Routes {
+		r := &l.Routes[i]
+		if err := r.compile(); err != nil {
+			return err
+		}
+		if r.SendProxy != nil && (*r.SendProxy < 0 || *r.SendProxy > 2) {
+			return fmt.Errorf("invalid send_proxy on route %q", r.Match)
+		}
+		backend, ok := canonicalTarget(r.Backend)
+		if !ok {
+			return fmt.Errorf("invalid backend %q for route %q", r.Backend, r.Match)
+		}
+		r.Backend = backend
+		r.tunnel = nil
+		if r.Tunnel == "" {
+			continue
+		}
+		if strings.HasPrefix(backend, "unix:") {
+			return fmt.Errorf("tunnel requires a TCP backend on route %q", r.Match)
+		}
+		tunnel, err := parseTunnelURL(r.Tunnel)
+		if err != nil {
+			return fmt.Errorf("invalid tunnel on route %q: %w", r.Match, err)
+		}
+		host, _, _ := net.SplitHostPort(backend)
+		if tunnel.remoteDNS(host) && l.BackendACL != nil {
+			return fmt.Errorf("socks5h cannot enforce backend_acl for hostname destinations on route %q", r.Match)
+		}
+		r.tunnel = tunnel
+	}
+	return nil
 }
 
 // compile anchors the complete hostname for glob and RE2 matches alike.
@@ -83,6 +122,7 @@ func (cfg listenerConfig) expandTarget(target, requestedHost string) string {
 type destination struct {
 	address      string
 	proxyVersion int
+	tunnel       *routeTunnel
 }
 
 func (cfg listenerConfig) target(host string) (destination, error) {
@@ -98,6 +138,7 @@ func (cfg listenerConfig) target(host string) (destination, error) {
 			return destination{
 				address:      cfg.expandTarget(r.Backend, host),
 				proxyVersion: version,
+				tunnel:       r.tunnel,
 			}, nil
 		}
 		if cfg.allows(host) {

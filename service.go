@@ -94,9 +94,6 @@ func (s *service) apply(configs []listenerConfig, listen listenFunc) error {
 	var added []route
 	for _, cfg := range configs {
 		cfg.guard = s.checkEndpoint
-		if cfg.dial == nil && cfg.byPort == nil {
-			cfg.dial = cfg.newDialer().DialContext
-		}
 		key := cfg.Listen
 		socket := old[key].socket
 		var err error

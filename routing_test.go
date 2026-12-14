@@ -133,3 +133,28 @@ func TestHostnameRules(t *testing.T) {
 		require.Error(t, err, host)
 	}
 }
+
+func TestInvalidTunnel(t *testing.T) {
+	for _, raw := range []string{
+		"ftp://proxy.test:443",
+		"socks5://proxy.test",
+		"http://proxy.test:0",
+		"socks5://proxy.test:1080/path",
+		"http://user:secret@proxy.test:bad",
+		"http://:80",
+	} {
+		cfg := listenerConfig{
+			Routes: []hostRoute{
+				{
+					Match:   "*",
+					Backend: "*:*",
+					Tunnel:  raw,
+				},
+			},
+		}
+		err := cfg.validateRoutes()
+		require.Error(t, err)
+		message := err.Error()
+		require.NotContains(t, message, "secret")
+	}
+}

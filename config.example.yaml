@@ -19,6 +19,18 @@ tables:
       backend: "bücher.example:*"
     - match: "*.cdn.example"
       backend: "*:*"                  # Requested host, original destination port.
+    - match: "*.socks.example"
+      backend: "*:*"
+      tunnel: "socks5://127.0.0.1:1080"         # SOCKS5. Sniferry resolves the destination.
+    - match: "*.connect.example"
+      backend: "*:*"
+      tunnel: "http://127.0.0.1:3128"           # HTTP/1.1 CONNECT over cleartext TCP.
+    - match: "*.secure.example"
+      backend: "*:*"
+      tunnel: "https://proxy.example.net:8443"  # CONNECT over TLS. ALPN selects HTTP/2 or HTTP/1.1.
+    - match: "*.h2c.example"
+      backend: "*:*"
+      tunnel: "h2c://127.0.0.1:8081"            # Cleartext HTTP/2 CONNECT with prior knowledge.
     # Single quotes preserve backslashes. Regexes match the whole hostname.
     - match: '~edge[0-9]+\.cdn2\.example'
       backend: "[2001:db8::21]:*"
@@ -87,6 +99,10 @@ listeners:
     access_log: true
     send_proxy: 2                     # These origins must understand PROXY v2.
     routes:
+      - match: "*.remote.example"
+        backend: "*:*"
+        tunnel: "socks5h://127.0.0.1:1080"      # SOCKS5. The proxy resolves the destination.
+        send_proxy: 0
       - match: app.example.net
         backend: origin.example.net   # Omitted port inherits the PROXY destination port.
       - match: legacy.example.net
